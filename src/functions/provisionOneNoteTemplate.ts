@@ -7,6 +7,36 @@ import {
 } from "../services/notebookSectionCopier";
 import { findGroupNotebook } from "../services/oneNoteApi";
 import { isTabType, listTabs, pinTab, PinTabResult, removeTabs, TabType } from "../services/teamsTab";
+import { enqueueProvisioning } from "../services/provisioningQueue";
+
+export interface ProvisioningJob {
+  targetGroupId: string;
+  groupName?: string;
+  requestId?: string;
+  templateSiteUrls: string[];
+  templateGroupIds: string[];
+  notebookNames: string[];
+  templateSectionNames: string[];
+  targetSectionNames: string[];
+  targetNotebookNames: string[];
+  tabValues: string[];
+  tabType: TabType;
+  tabNotebookId?: string;
+  removeTabNames: string[];
+  targetLibrary?: string;
+  targetFolder?: string;
+}
+
+function extractRequestId(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const record = body as Record<string, unknown>;
+  const group = record.group;
+  if (!group || typeof group !== "object") return undefined;
+  const details = (group as Record<string, unknown>).easylife365_group;
+  if (!details || typeof details !== "object") return undefined;
+  const requestId = (details as Record<string, unknown>).requestId;
+  return typeof requestId === "string" && requestId ? requestId : undefined;
+}
 
 /** Extracts the newly created group's id from the EasyLife 365 webhook payload. */
 function extractGroupId(body: unknown): string | undefined {
@@ -72,8 +102,6 @@ export async function provisionOneNoteTemplate(
   context: InvocationContext
 ): Promise<HttpResponseInit> {
   const body = await request.json().catch(() => undefined);
-  context.log("EasyLife webhook payload", JSON.stringify(body));
-
   const targetGroupId = extractGroupId(body);
   if (!targetGroupId) {
     context.warn("No group id found in webhook payload.");
@@ -154,6 +182,58 @@ export async function provisionOneNoteTemplate(
     };
   }
 
+  const job: ProvisioningJob = {
+    targetGroupId,
+    groupName: extractGroupName(body),
+    requestId: extractRequestId(body),
+    templateSiteUrls,
+    templateGroupIds,
+    notebookNames,
+    templateSectionNames,
+    targetSectionNames,
+    targetNotebookNames,
+    tabValues,
+    tabType,
+    tabNotebookId,
+    removeTabNames,
+    targetLibrary,
+    targetFolder,
+  };
+
+  if (process.env.ONENOTE_ASYNC_ENABLED?.toLowerCase() === "true") {
+    if (targetNotebookNames.length) {
+      return {
+        status: 400,
+        jsonBody: { error: "Asynchronous provisioning currently supports section copying only, not notebook cloning." },
+      };
+    }
+    try {
+      const jobId = await enqueueProvisioning(job);
+      context.log(`Queued OneNote provisioning job ${jobId} for group ${targetGroupId}.`);
+      return { status: 202, jsonBody: { status: "accepted", jobId, targetGroupId } };
+    } catch (err) {
+      context.error(`Failed to enqueue OneNote provisioning for group ${targetGroupId}`, err);
+      return { status: 503, jsonBody: { error: "Could not enqueue OneNote provisioning. Retry the webhook." } };
+    }
+  }
+
+  return executeProvisioning(job, context);
+}
+
+export async function executeProvisioning(
+  job: ProvisioningJob,
+  context: InvocationContext
+): Promise<HttpResponseInit> {
+  const {
+    targetGroupId, groupName, templateSiteUrls, templateGroupIds, notebookNames,
+    templateSectionNames, targetSectionNames, targetNotebookNames, tabValues, tabType,
+    tabNotebookId, removeTabNames, targetLibrary, targetFolder,
+  } = job;
+  const sources: TemplateSource[] = [
+    ...templateSiteUrls.map((siteUrl) => ({ kind: "site" as const, siteUrl, notebookNames })),
+    ...templateGroupIds.map((groupId) => ({ kind: "group" as const, groupId, notebookNames })),
+  ];
+
   context.log(
     `Copying into group ${targetGroupId} from ${sources.length} template source(s)`,
     JSON.stringify({
@@ -187,7 +267,6 @@ export async function provisionOneNoteTemplate(
         }
       }
 
-      const groupName = extractGroupName(body);
       const notebookName = applyPlaceholders(targetNotebookNames[0], groupName);
       const result = await copyTemplateNotebookToGroup({
         token,

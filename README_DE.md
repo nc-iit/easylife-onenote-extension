@@ -127,6 +127,18 @@ In Azure: **Function App → Settings → Environment variables**. Diese Werte a
 | `GRAPH_CLIENT_ID` | Client-ID der Graph-App-Registrierung |
 | `GRAPH_CLIENT_SECRET` | Client-Secret der Graph-App-Registrierung |
 
+### Provisorischer asynchroner Webhook
+
+Standardmässig bleibt die bisherige synchrone Verarbeitung aktiv. Für einen Test kann `ONENOTE_ASYNC_ENABLED=true` gesetzt werden. Zusätzlich muss `AzureWebJobsStorage` als Storage-Account-**Connection String** konfiguriert sein; reine Identity-basierte `AzureWebJobsStorage__...`-Einstellungen werden von diesem Prototyp noch nicht unterstützt. Der Function-Host benötigt Zugriff auf Azure Queue Storage und Blob Storage des Accounts. Für lokale Tests kann Azurite mit `AzureWebJobsStorage=UseDevelopmentStorage=true` verwendet werden.
+
+Der Webhook bestätigt einen gültigen Auftrag erst nach dem Speichern in der Queue `onenote-provisioning` mit HTTP `202` und einer `jobId`. `202` bedeutet **angenommen**, nicht erfolgreich kopiert. Bei einem Speicherfehler antwortet er mit `503`, damit EasyLife den Aufruf wiederholen kann. Der Hintergrund-Trigger kopiert die Sections; Notebook-Klonen mit `targetNotebookName` wird im asynchronen Modus ausdrücklich mit `400` abgelehnt.
+
+Eine Blob-Lease verhindert gleichzeitige Verarbeitung derselben Gruppe über mehrere Instanzen hinweg. Abgeschlossene identische Aufträge werden anhand von Gruppen-ID, EasyLife-Request-ID (falls vorhanden) und den aufgelösten Parametern erkannt; ihre Statusmarker liegen im Container `onenote-provisioning-state`. Bei veränderten Parametern entsteht ein neuer Auftrag. Ohne Request-ID werden identische Aufträge für dieselbe Gruppe dauerhaft als derselbe Auftrag betrachtet. Marker nicht löschen, solange verspätete Wiederholungen möglich sind.
+
+Fehlerhafte Nachrichten werden vom Functions-Host erneut versucht und nach zehn Zustellungen in `onenote-provisioning-poison` abgelegt. Das Ergebnis ist über die `jobId` in Application Insights / den Function-Logs sichtbar; es wird **nicht** nachträglich an EasyLife gemeldet. Die Poison-Queue muss überwacht und Fehler müssen manuell untersucht werden. Keine automatisierte Alarmierung ist im Prototyp enthalten.
+
+**Einschränkung:** Queue und Kopiervorgang bilden keine gemeinsame Transaktion. Bei Absturz oder Verlust der Lease nach dem Kopieren, aber vor dem Speichern des Abschlussmarkers, kann ein Retry erneut kopieren und zwischenzeitliche Änderungen überschreiben. Auch unterschiedliche Aufträge für dieselbe Gruppe werden zwar serialisiert, können aber nacheinander denselben Abschnitt ersetzen. Vor produktivem Einsatz mit Test-Teams prüfen und eine sichere Wiederanlauf-/Wiederherstellungsstrategie festlegen.
+
 ### Vorlage aus einer SharePoint-Site
 
 Für die Vorlage aus `https://<tenant>.sharepoint.com/sites/<site>`:
@@ -368,7 +380,7 @@ Die Teams-Registerkarte eines Kanals ist fest an den Standardabschnitt des Notiz
 ...&templateSectionName=Status%20meeting&targetSectionName=%40default
 ```
 
-Die Function sucht gezielt nach einem bekannten Standardabschnitt (`General`, `Allgemein` oder `Meeting Notes`). In der Netcloud-Konfiguration wird `Meeting Notes` als Zielabschnitt verwendet. Ist kein bekannter Name vorhanden, bricht sie mit einem Fehler ab, statt eine beliebige Section zu überschreiben.
+Die Function sucht gezielt nach einem bekannten Standardabschnitt (`General`, `Allgemein`, `Meeting Notes` usw.). Sind mehrere vorhanden, verwendet sie den ersten gefundenen; eine eindeutige Bindung an die Teams-Registerkarte ist damit nicht garantiert. Ist kein bekannter Name vorhanden, bricht sie mit einem Fehler ab, statt eine beliebige Section zu überschreiben.
 
 > **Anzeigename gegen Dateiname:** Die Function arbeitet auf den `.one`-Dateien. Der in OneNote angezeigte Abschnittsname steckt jedoch **innerhalb** der Datei. Wurde ein Abschnitt in OneNote umbenannt, können beide auseinanderlaufen: Die Datei heißt zum Beispiel `Status meeting.one`, OneNote zeigt aber `Meeting Notes`. Für `templateSectionName` gilt immer der **Dateiname**, den die Fehlermeldung unter `Available sections` auflistet. Der im Ziel angezeigte Name kommt weiterhin aus der Datei und bleibt deshalb `Meeting Notes`, unabhängig von `targetSectionName`.
 

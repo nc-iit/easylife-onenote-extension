@@ -129,6 +129,18 @@ In Azure, open **Function App → Settings → Environment variables** and add t
 | `GRAPH_CLIENT_ID` | Client ID of the Graph app registration |
 | `GRAPH_CLIENT_SECRET` | Client secret of the Graph app registration |
 
+### Experimental asynchronous webhook
+
+The existing synchronous behavior remains the default. Set `ONENOTE_ASYNC_ENABLED=true` to test the queue-based mode. `AzureWebJobsStorage` must contain a Storage Account **connection string**; identity-based `AzureWebJobsStorage__...` settings are not yet supported by this prototype. The Functions host needs access to Queue Storage and Blob Storage. For local testing, Azurite can be used with `AzureWebJobsStorage=UseDevelopmentStorage=true`.
+
+The webhook returns HTTP `202` with a `jobId` only after the job is stored in the `onenote-provisioning` queue. `202` means **accepted**, not copied successfully. Storage failures return `503` so EasyLife can retry. The background trigger copies sections; notebook cloning with `targetNotebookName` is explicitly rejected with `400` in asynchronous mode.
+
+A blob lease prevents concurrent processing of the same group across instances. Identical completed jobs are identified by group ID, EasyLife request ID (if present), and resolved parameters; their markers are stored in the `onenote-provisioning-state` container. Changed parameters create a new job. Without a request ID, identical jobs for the same group are treated as the same job indefinitely. Do not remove markers while delayed duplicate deliveries are possible.
+
+The Functions host retries failed messages and moves them to `onenote-provisioning-poison` after ten deliveries. The outcome is visible in Application Insights / Function logs using `jobId`; it is **not** subsequently reported to EasyLife. Monitor the poison queue and investigate failures manually. The prototype does not configure automatic alerts.
+
+**Limitation:** The queue and the copy do not share a transaction. If the worker crashes or loses its lease after copying but before recording completion, a retry can copy again and overwrite intervening edits. Different jobs for the same group are serialized but may also overwrite the same section sequentially. Test with disposable teams and establish a safe recovery strategy before production use.
+
 ### SharePoint Site Template
 
 For a template stored in a site such as `https://<tenant>.sharepoint.com/sites/<site>`:
@@ -371,7 +383,7 @@ The Teams channel tab is pinned to the notebook's default section, which is name
 ...&templateSectionName=Status%20meeting&targetSectionName=%40default
 ```
 
-The function looks specifically for a known default section (`General`, `Allgemein`, or `Meeting Notes`). In the Netcloud configuration, `Meeting Notes` is used as the target section. If no recognized name is present, the function returns an error instead of overwriting an arbitrary existing section.
+The function looks specifically for a known default section (`General`, `Allgemein`, `Meeting Notes`, etc.). If several are present, it uses the first one found; this does not guarantee selection of the section linked to the Teams tab. If no recognized name is present, the function returns an error instead of overwriting an arbitrary section.
 
 > **Display name versus file name:** The function works on the `.one` files, but the section name shown in OneNote is stored **inside** the file. If a section was renamed in OneNote, the two can differ: the file may be called `Status meeting.one` while OneNote displays `Meeting Notes`. `templateSectionName` always refers to the **file name**, which the error message lists under `Available sections`. The name displayed in the target still comes from the file, so it stays `Meeting Notes` regardless of `targetSectionName`.
 
