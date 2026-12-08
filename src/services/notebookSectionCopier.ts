@@ -18,6 +18,10 @@ export interface CopyTemplateResult {
   sectionsCopied: { from: string; to: string }[];
   templateNotebooks: string[];
   targetNotebook: string;
+  targetNotebookName: string;
+  targetNotebookItemId?: string;
+  targetSiteUrl?: string;
+  targetNotebookPathUrl?: string;
   filesInTargetNotebook: string[];
 }
 
@@ -25,6 +29,8 @@ interface DriveItem {
   id: string;
   name: string;
   size?: number;
+  webUrl?: string;
+  sharepointIds?: { listItemUniqueId?: string };
   folder?: { childCount?: number };
   file?: { mimeType?: string };
 }
@@ -765,11 +771,25 @@ export async function copyTemplateSectionsToGroup(options: CopyTemplateOptions):
   const filesInTargetNotebook = (
     await listChildren(targetNotebook.driveId, `items/${targetNotebook.folderId}/children`, token)
   ).map((item) => item.name);
+  const targetNotebookItem = await getJson<DriveItem>(
+    `/drives/${targetNotebook.driveId}/items/${targetNotebook.folderId}?$select=id,name,webUrl,sharepointIds`,
+    token,
+    `Reading target notebook ${targetNotebook.folderName}`
+  );
+  const targetSite = await getJson<{ webUrl: string }>(
+    `/sites/${targetSiteId}?$select=webUrl`,
+    token,
+    `Resolving target site ${targetSiteId}`
+  );
 
   return {
     sectionsCopied: copied,
     templateNotebooks,
     targetNotebook: `${targetNotebook.driveName}/${targetNotebook.folderName}`,
+    targetNotebookName: targetNotebook.folderName,
+    targetNotebookItemId: targetNotebookItem.sharepointIds?.listItemUniqueId,
+    targetSiteUrl: targetSite.webUrl,
+    targetNotebookPathUrl: targetNotebookItem.webUrl,
     filesInTargetNotebook,
   };
 }
