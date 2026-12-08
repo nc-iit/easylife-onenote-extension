@@ -26,6 +26,7 @@ const job = {
   tabValues: [],
   tabType: "onenote",
   removeTabNames: [],
+  removeTargetSectionNames: [],
 };
 
 test.before(() => {

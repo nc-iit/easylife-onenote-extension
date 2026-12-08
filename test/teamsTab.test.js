@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { refreshOneNoteTab } = require("../dist/src/services/teamsTab");
+const { removeNotebookSections } = require("../dist/src/services/notebookSectionCopier");
 
 test("refreshOneNoteTab patches the existing Notes tab configuration", async () => {
   const originalFetch = global.fetch;
@@ -51,6 +52,37 @@ test("refreshOneNoteTab patches the existing Notes tab configuration", async () 
     assert.equal(body.displayName, "Notes");
     assert.match(body.configuration.contentUrl, /notebookSource=Pick/);
     assert.match(body.configuration.contentUrl, /1-notebook-item/);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("removeNotebookSections deletes only matching OneNote sections", async () => {
+  const originalFetch = global.fetch;
+  const deleted = [];
+  global.fetch = async (url, init = {}) => {
+    if (init.method === "DELETE") {
+      deleted.push(String(url));
+      return new Response(null, { status: 204 });
+    }
+    return new Response(
+      JSON.stringify({
+        value: [
+          { id: "general", name: "General.one" },
+          { id: "vorlage", name: "Vorlage.one" },
+          { id: "other", name: "Readme.txt" },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+
+  try {
+    const removed = await removeNotebookSections("drive-1", "folder-1", ["general"], "token");
+    assert.deepEqual(removed, ["General.one"]);
+    assert.deepEqual(deleted, [
+      "https://graph.microsoft.com/v1.0/drives/drive-1/items/general",
+    ]);
   } finally {
     global.fetch = originalFetch;
   }

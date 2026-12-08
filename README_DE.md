@@ -382,6 +382,14 @@ Die Teams-Registerkarte eines Kanals ist fest an den Standardabschnitt des Notiz
 
 Die Function sucht gezielt nach einem bekannten Standardabschnitt (`General`, `Allgemein`, `Meeting Notes` usw.). Sind mehrere vorhanden, verwendet sie den ersten gefundenen; eine eindeutige Bindung an die Teams-Registerkarte ist damit nicht garantiert. Ist kein bekannter Name vorhanden, bricht sie mit einem Fehler ab, statt eine beliebige Section zu überschreiben.
 
+Ein leerer, von EasyLife erzeugter Abschnitt kann nach dem Kopieren entfernt werden:
+
+```text
+...&removeTargetSection=General
+```
+
+Mehrere Abschnitte können kommagetrennt entfernt werden. `removeTargetSection` bezieht sich auf den Dateinamen im Ziel-Notizbuch und wird erst nach dem Kopieren aller Vorlagenabschnitte ausgeführt.
+
 > **Anzeigename gegen Dateiname:** Die Function arbeitet auf den `.one`-Dateien. Der in OneNote angezeigte Abschnittsname steckt jedoch **innerhalb** der Datei. Wurde ein Abschnitt in OneNote umbenannt, können beide auseinanderlaufen: Die Datei heißt zum Beispiel `Status meeting.one`, OneNote zeigt aber `Meeting Notes`. Für `templateSectionName` gilt immer der **Dateiname**, den die Fehlermeldung unter `Available sections` auflistet. Der im Ziel angezeigte Name kommt weiterhin aus der Datei und bleibt deshalb `Meeting Notes`, unabhängig von `targetSectionName`.
 
 Das Ziel wird nicht in der URL konfiguriert. EasyLife sendet die neue Gruppen-ID nach der Bereitstellung im Payload, normalerweise unter `group.id`.
@@ -478,6 +486,7 @@ https://<app>/api/onenote-template?templateSiteUrl=https%3A%2F%2Fcontoso.sharepo
 | `tabType` | `onenote` | `onenote`, `library` oder `website` |
 | `tabNotebookId` | – | `auto` konfiguriert die Registerkarte ohne Auswahldialog |
 | `removeTab` | – | entfernt Registerkarten anhand ihres Namens |
+| `removeTargetSection` | – | entfernt Zielabschnitte nach dem Kopieren anhand ihres Dateinamens |
 
 Alle Parameter akzeptieren Einzahl- und Mehrzahlschreibweise sowie kommagetrennte Listen. Fehlt ein Parameter in der URL, greift die entsprechende Application Setting.
 

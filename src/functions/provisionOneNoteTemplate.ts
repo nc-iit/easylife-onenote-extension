@@ -31,6 +31,7 @@ export interface ProvisioningJob {
   tabType: TabType;
   tabNotebookId?: string;
   removeTabNames: string[];
+  removeTargetSectionNames: string[];
   targetLibrary?: string;
   targetFolder?: string;
 }
@@ -172,6 +173,11 @@ export async function provisionOneNoteTemplate(
     ["removeTab", "removeTabs", "removeTabName", "removeTabNames"],
     ["DEFAULT_REMOVE_TAB_NAMES"]
   );
+  const removeTargetSectionNames = readList(
+    request,
+    ["removeTargetSection", "removeTargetSections", "removeSection", "removeSections"],
+    ["DEFAULT_REMOVE_TARGET_SECTION_NAMES"]
+  );
   const targetLibrary = readList(request, ["targetLibrary", "library"], ["DEFAULT_TARGET_LIBRARY"])[0];
   const targetFolder = readList(request, ["targetFolder", "folder"], ["DEFAULT_TARGET_FOLDER"])[0];
 
@@ -204,6 +210,7 @@ export async function provisionOneNoteTemplate(
     tabType,
     tabNotebookId,
     removeTabNames,
+    removeTargetSectionNames,
     targetLibrary,
     targetFolder,
   };
@@ -235,8 +242,10 @@ export async function executeProvisioning(
   const {
     targetGroupId, groupName, templateSiteUrls, templateGroupIds, notebookNames,
     templateSectionNames, targetSectionNames, targetNotebookNames, tabValues, tabType,
-    tabNotebookId, removeTabNames, targetLibrary, targetFolder,
+    tabNotebookId, removeTabNames, removeTargetSectionNames: configuredRemoveTargetSectionNames,
+    targetLibrary, targetFolder,
   } = job;
+  const removeTargetSectionNames = configuredRemoveTargetSectionNames ?? [];
   const sources: TemplateSource[] = [
     ...templateSiteUrls.map((siteUrl) => ({ kind: "site" as const, siteUrl, notebookNames })),
     ...templateGroupIds.map((groupId) => ({ kind: "group" as const, groupId, notebookNames })),
@@ -255,6 +264,7 @@ export async function executeProvisioning(
       tabType,
       tabNotebookId,
       removeTabNames,
+      removeTargetSectionNames,
       targetLibrary,
       targetFolder,
     })
@@ -370,6 +380,7 @@ export async function executeProvisioning(
       sources,
       sections: buildSectionMappings(templateSectionNames, targetSectionNames),
       targetGroupId,
+      removeTargetSections: removeTargetSectionNames,
     });
 
     const tabName =
