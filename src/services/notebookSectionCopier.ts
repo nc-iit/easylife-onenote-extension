@@ -12,12 +12,18 @@ export interface CopyTemplateOptions {
   sources: TemplateSource[];
   sections: { from: string; to: string }[];
   targetGroupId: string;
+  removeTargetSections?: string[];
 }
 
 export interface CopyTemplateResult {
   sectionsCopied: { from: string; to: string }[];
   templateNotebooks: string[];
   targetNotebook: string;
+  targetNotebookName: string;
+  targetNotebookItemId?: string;
+  targetSiteUrl?: string;
+  targetNotebookPathUrl?: string;
+  sectionsRemoved: string[];
   filesInTargetNotebook: string[];
 }
 
@@ -25,6 +31,8 @@ interface DriveItem {
   id: string;
   name: string;
   size?: number;
+  webUrl?: string;
+  sharepointIds?: { listItemUniqueId?: string };
   folder?: { childCount?: number };
   file?: { mimeType?: string };
 }
@@ -720,7 +728,7 @@ export async function copyTemplateNotebookToGroup(options: CopyNotebookOptions):
 
 /** Copies template sections (.one files) into the notebook of the newly provisioned group. */
 export async function copyTemplateSectionsToGroup(options: CopyTemplateOptions): Promise<CopyTemplateResult> {
-  const { token, sources, sections, targetGroupId } = options;
+  const { token, sources, sections, targetGroupId, removeTargetSections = [] } = options;
 
   const { sections: sourceSections, notebooks: templateNotebooks } = await collectTemplateSections(sources, token);
 
@@ -762,14 +770,64 @@ export async function copyTemplateSectionsToGroup(options: CopyTemplateOptions):
     copied.push({ from: normalizeName(sourceSection.item.name), to: normalizeName(targetName) });
   }
 
+  const sectionsRemoved = await removeNotebookSections(
+    targetNotebook.driveId,
+    targetNotebook.folderId,
+    removeTargetSections,
+    token
+  );
   const filesInTargetNotebook = (
     await listChildren(targetNotebook.driveId, `items/${targetNotebook.folderId}/children`, token)
   ).map((item) => item.name);
+  const targetNotebookItem = await getJson<DriveItem>(
+    `/drives/${targetNotebook.driveId}/items/${targetNotebook.folderId}?$select=id,name,webUrl,sharepointIds`,
+    token,
+    `Reading target notebook ${targetNotebook.folderName}`
+  );
+  const targetSite = await getJson<{ webUrl: string }>(
+    `/sites/${targetSiteId}?$select=webUrl`,
+    token,
+    `Resolving target site ${targetSiteId}`
+  );
 
   return {
     sectionsCopied: copied,
     templateNotebooks,
     targetNotebook: `${targetNotebook.driveName}/${targetNotebook.folderName}`,
+    targetNotebookName: targetNotebook.folderName,
+    targetNotebookItemId: targetNotebookItem.sharepointIds?.listItemUniqueId,
+    targetSiteUrl: targetSite.webUrl,
+    targetNotebookPathUrl: targetNotebookItem.webUrl,
+    sectionsRemoved,
     filesInTargetNotebook,
   };
+}
+
+/** Removes generated placeholder sections after all requested template sections were copied. */
+export async function removeNotebookSections(
+  driveId: string,
+  folderId: string,
+  names: string[],
+  token: string
+): Promise<string[]> {
+  if (!names.length) {
+    return [];
+  }
+
+  const wanted = new Set(names.map(normalizeName));
+  const files = await listChildren(driveId, `items/${folderId}/children`, token);
+  const matches = files.filter(
+    (file) => file.name.toLowerCase().endsWith(SECTION_EXTENSION) && wanted.has(normalizeName(file.name))
+  );
+  const removed: string[] = [];
+
+  for (const file of matches) {
+    const response = await graphFetch(`/drives/${driveId}/items/${file.id}`, token, { method: "DELETE" });
+    if (!response.ok) {
+      throw new Error(`Removing target section "${file.name}" failed: ${response.status} ${await response.text()}`);
+    }
+    removed.push(file.name);
+  }
+
+  return removed;
 }

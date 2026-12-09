@@ -6,7 +6,15 @@ import {
   TemplateSource,
 } from "../services/notebookSectionCopier";
 import { findGroupNotebook } from "../services/oneNoteApi";
-import { isTabType, listTabs, pinTab, PinTabResult, removeTabs, TabType } from "../services/teamsTab";
+import {
+  isTabType,
+  listTabs,
+  pinTab,
+  PinTabResult,
+  refreshOneNoteTab,
+  removeTabs,
+  TabType,
+} from "../services/teamsTab";
 import { enqueueProvisioning } from "../services/provisioningQueue";
 
 export interface ProvisioningJob {
@@ -23,6 +31,7 @@ export interface ProvisioningJob {
   tabType: TabType;
   tabNotebookId?: string;
   removeTabNames: string[];
+  removeTargetSectionNames: string[];
   targetLibrary?: string;
   targetFolder?: string;
 }
@@ -164,6 +173,11 @@ export async function provisionOneNoteTemplate(
     ["removeTab", "removeTabs", "removeTabName", "removeTabNames"],
     ["DEFAULT_REMOVE_TAB_NAMES"]
   );
+  const removeTargetSectionNames = readList(
+    request,
+    ["removeTargetSection", "removeTargetSections", "removeSection", "removeSections"],
+    ["DEFAULT_REMOVE_TARGET_SECTION_NAMES"]
+  );
   const targetLibrary = readList(request, ["targetLibrary", "library"], ["DEFAULT_TARGET_LIBRARY"])[0];
   const targetFolder = readList(request, ["targetFolder", "folder"], ["DEFAULT_TARGET_FOLDER"])[0];
 
@@ -196,6 +210,7 @@ export async function provisionOneNoteTemplate(
     tabType,
     tabNotebookId,
     removeTabNames,
+    removeTargetSectionNames,
     targetLibrary,
     targetFolder,
   };
@@ -227,8 +242,10 @@ export async function executeProvisioning(
   const {
     targetGroupId, groupName, templateSiteUrls, templateGroupIds, notebookNames,
     templateSectionNames, targetSectionNames, targetNotebookNames, tabValues, tabType,
-    tabNotebookId, removeTabNames, targetLibrary, targetFolder,
+    tabNotebookId, removeTabNames, removeTargetSectionNames: configuredRemoveTargetSectionNames,
+    targetLibrary, targetFolder,
   } = job;
+  const removeTargetSectionNames = configuredRemoveTargetSectionNames ?? [];
   const sources: TemplateSource[] = [
     ...templateSiteUrls.map((siteUrl) => ({ kind: "site" as const, siteUrl, notebookNames })),
     ...templateGroupIds.map((groupId) => ({ kind: "group" as const, groupId, notebookNames })),
@@ -247,6 +264,7 @@ export async function executeProvisioning(
       tabType,
       tabNotebookId,
       removeTabNames,
+      removeTargetSectionNames,
       targetLibrary,
       targetFolder,
     })
@@ -362,10 +380,56 @@ export async function executeProvisioning(
       sources,
       sections: buildSectionMappings(templateSectionNames, targetSectionNames),
       targetGroupId,
+      removeTargetSections: removeTargetSectionNames,
     });
 
-    context.log(`Copied ${result.sectionsCopied.length} section(s) into group ${targetGroupId}.`, JSON.stringify(result));
-    return { status: 200, jsonBody: { status: "ok", ...result } };
+    const tabName =
+      tabType === "onenote"
+        ? tabValues.length
+          ? resolveTabName(tabValues, "Notes")
+          : "Notes"
+        : undefined;
+    let tabRefreshed: string[] = [];
+    let tabRefreshErrors: string[] = [];
+
+    if (
+      tabName &&
+      result.targetNotebookItemId &&
+      result.targetSiteUrl &&
+      result.targetNotebookPathUrl
+    ) {
+      const refresh = await refreshOneNoteTab({
+        groupId: targetGroupId,
+        displayName: tabName,
+        oneNote: {
+          notebookId: tabNotebookId && tabNotebookId.toLowerCase() !== "auto"
+            ? tabNotebookId
+            : `1-${result.targetNotebookItemId}`,
+          notebookName: result.targetNotebookName,
+          siteUrl: result.targetSiteUrl,
+          pathUrl: result.targetNotebookPathUrl,
+          fileId: result.targetNotebookItemId,
+        },
+        token,
+      });
+      tabRefreshed = refresh.refreshed;
+      tabRefreshErrors = refresh.errors;
+      if (tabRefreshErrors.length) {
+        context.warn("Copied the OneNote content, but could not refresh the Teams tab", tabRefreshErrors.join("; "));
+      }
+    } else if (tabName) {
+      tabRefreshErrors = ["The target notebook did not expose enough SharePoint metadata to refresh the Teams tab."];
+      context.warn("Copied the OneNote content, but could not refresh the Teams tab", tabRefreshErrors[0]);
+    }
+
+    context.log(
+      `Copied ${result.sectionsCopied.length} section(s) into group ${targetGroupId}.`,
+      JSON.stringify({ ...result, tabRefreshed, tabRefreshErrors })
+    );
+    return {
+      status: 200,
+      jsonBody: { status: "ok", ...result, tabRefreshed, tabRefreshErrors },
+    };
   } catch (err) {
     context.error("Failed to copy OneNote template", err);
     return { status: 500, jsonBody: { error: (err as Error).message } };

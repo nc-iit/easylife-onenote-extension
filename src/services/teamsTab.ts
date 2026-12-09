@@ -99,6 +99,18 @@ export interface PinTabResult {
   renameError?: string;
 }
 
+export interface RefreshOneNoteTabOptions {
+  groupId: string;
+  displayName: string;
+  oneNote: NonNullable<PinTabOptions["oneNote"]>;
+  token: string;
+}
+
+export interface RefreshOneNoteTabResult {
+  refreshed: string[];
+  errors: string[];
+}
+
 /** Pins the copied notebook as a tab in the team's primary channel. */
 export async function pinTab(options: PinTabOptions): Promise<PinTabResult> {
   const { groupId, displayName, token } = options;
@@ -150,6 +162,79 @@ export async function pinTab(options: PinTabOptions): Promise<PinTabResult> {
   }
 
   throw new Error(`Pinning the Teams tab "${displayName}" failed: ${lastError}`);
+}
+
+/** Rebinds an existing OneNote tab after its backing section file has been replaced. */
+export async function refreshOneNoteTab(
+  options: RefreshOneNoteTabOptions
+): Promise<RefreshOneNoteTabResult> {
+  const { groupId, displayName, oneNote, token } = options;
+  const wanted = displayName.trim().toLowerCase();
+  const refreshed: string[] = [];
+  const errors: string[] = [];
+  let lastError = "No matching OneNote tab was found.";
+
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    const channelResponse = await graphFetch(`/teams/${groupId}/primaryChannel?$select=id`, token);
+    if (!channelResponse.ok) {
+      lastError = `Resolving the primary channel failed: ${channelResponse.status} ${await channelResponse.text()}`;
+    } else {
+      const channel = (await channelResponse.json()) as { id: string };
+      const tabsResponse = await graphFetch(
+        `/teams/${groupId}/channels/${channel.id}/tabs?$expand=teamsApp`,
+        token
+      );
+      if (!tabsResponse.ok) {
+        lastError = `Listing tabs failed: ${tabsResponse.status} ${await tabsResponse.text()}`;
+      } else {
+        const body = (await tabsResponse.json()) as {
+          value: {
+            id?: string;
+            displayName?: string;
+            teamsApp?: { id?: string; displayName?: string };
+          }[];
+        };
+        const tabs = body.value.filter(
+          (tab) =>
+            tab.displayName?.trim().toLowerCase() === wanted &&
+            tab.id &&
+            (tab.teamsApp?.id?.toLowerCase() === TAB_APPS.onenote ||
+              tab.teamsApp?.displayName?.toLowerCase() === "onenote")
+        );
+
+        for (const tab of tabs) {
+          const response = await graphFetch(
+            `/teams/${groupId}/channels/${channel.id}/tabs/${tab.id}`,
+            token,
+            {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                displayName,
+                configuration: buildOneNoteConfiguration(groupId, displayName, oneNote),
+              }),
+            }
+          );
+          if (response.ok) {
+            refreshed.push(tab.displayName ?? displayName);
+          } else {
+            errors.push(`${tab.displayName ?? displayName}: ${response.status} ${await response.text()}`);
+          }
+        }
+
+        if (refreshed.length || errors.length) {
+          return { refreshed, errors };
+        }
+        lastError = `No OneNote tab named "${displayName}" exists yet.`;
+      }
+    }
+
+    if (attempt < ATTEMPTS - 1) {
+      await sleep(DELAY_MS);
+    }
+  }
+
+  return { refreshed, errors: [lastError] };
 }
 
 /** Unpins tabs of the primary channel by display name, for example the empty EasyLife notebook. */
